@@ -424,5 +424,59 @@ class TestReporting(unittest.TestCase):
             self.assertEqual(q.main(["strategies"]), 0)
 
 
+class TestStagedMarginShort(unittest.TestCase):
+    def test_ibkr_threshold_constant(self):
+        self.assertEqual(q.IBKR_MARGIN_MIN_EQUITY_USD, 2000.0)
+        self.assertEqual(q.PHASE1_CASH_USD, 50.0)
+        plan = q.staged_plan()
+        self.assertFalse(plan["live_trading"])
+        self.assertEqual(plan["phase1_mode"], "cash_long_only")
+
+    def test_cash_phase_rejects_short(self):
+        bars = make_bars([100 - i * 0.1 for i in range(300)])
+        with self.assertRaises(ValueError):
+            q.backtest_strategy(bars, "short_trend",
+                                q.BacktestConfig(initial_cash=50))
+        with self.assertRaises(ValueError):
+            q.run_backtest(bars, [-1.0] * len(bars),
+                           q.BacktestConfig(initial_cash=50))
+
+    def test_margin_below_2000_rejected(self):
+        bars = make_bars([100] * 300)
+        with self.assertRaises(ValueError):
+            q.backtest_strategy(
+                bars, "short_trend",
+                q.BacktestConfig(initial_cash=1999.99, account_mode="margin"))
+
+    def test_short_profits_when_price_falls(self):
+        closes = [100.0] * 210 + [100 - i * 0.5 for i in range(1, 61)]
+        bars = make_bars(closes)
+        res = q.backtest_strategy(
+            bars, "short_trend",
+            q.BacktestConfig(initial_cash=2000, account_mode="margin"))
+        self.assertGreater(res.final_equity, 2000)
+        self.assertTrue(any(tr.shares < 0 for tr in res.trades))
+
+    def test_short_borrow_fee_and_margin_call(self):
+        # 做空后暴涨：借券费计提 + 跌破维持保证金模拟强平
+        closes = [100.0] * 210 + [99.0, 98.0] + [98 * (1.08 ** i) for i in range(1, 30)]
+        bars = make_bars(closes)
+        res = q.backtest_strategy(
+            bars, "short_trend",
+            q.BacktestConfig(initial_cash=2000, account_mode="margin",
+                             short_borrow_fee_annual=0.05))
+        self.assertGreater(res.total_costs, 0)
+        self.assertLess(res.final_equity, 2000)
+
+    def test_long_short_signals_range(self):
+        bars = q.generate_demo_bars(400)
+        sig = q.strat_long_short_trend(bars)
+        self.assertTrue(all(s in (-1.0, 0.0, 1.0) for s in sig))
+
+    def test_cli_staged_and_short(self):
+        self.assertEqual(q.main(["staged"]), 0)
+        self.assertEqual(q.main(["short"]), 0)
+
+
 if __name__ == "__main__":
     unittest.main()

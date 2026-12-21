@@ -18,7 +18,8 @@ OHLCV CSV.
 宏观）无法只靠 K 线复刻，详见 README 的诚实声明。
 
 设计原则（与作者的交易纪律一致）：
-- 只做多、不加杠杆、不做空：仓位目标只有 0（空仓）和 1（满仓比例）。
+- 两阶段：前期 50 美元现金账户只做多（仓位 0/1）；后期净值达到 IBKR 保证金门槛
+  2,000 美元后，才在模拟里启用做空/多空策略（仓位 -1/0/1）。本工具不连券商、不下真单。
 - 信号在第 i 根 K 线收盘后产生，第 i+1 根开盘成交，杜绝未来函数。
 - 手续费与滑点按基点（bps）计入每笔成交，回测结果不自欺欺人。
 - 回测好看不等于能赚钱：内置参数扫描的过拟合警告、走步验证与蒙特卡洛。
@@ -43,6 +44,10 @@ from typing import Callable, Iterable, Optional, Sequence
 
 TRADING_DAYS = 252
 EPS = 1e-12
+# IBKR 官方股票保证金页（香港居民/美股，2026-12-21 核查）：
+# 所有保证金账户至少 USD 2,000 才能交易；空头交易最低初始保证金 USD 2,000。
+IBKR_MARGIN_MIN_EQUITY_USD = 2_000.0
+PHASE1_CASH_USD = 50.0
 
 
 # --------------------------------------------------------------------------
@@ -895,6 +900,104 @@ def strat_munger_value(bars, fcf_per_share=None, roic=None,
     return out
 
 
+# --------------------------------------------------------------------------
+# 后期做空 / 多空策略（仅模拟；净值 >= USD 2,000 保证金阶段才允许运行）
+# 信号 -1 = 做空目标仓位，0 = 空仓，1 = 做多。现金阶段引擎会拒绝负信号。
+# --------------------------------------------------------------------------
+
+def strat_short_trend(bars, trend: int = 200, mom_window: int = 60, **_) -> list[float]:
+    """做空趋势：跌破长期均线且动量为负才做空，站回均线平空。"""
+    closes = _closes(bars)
+    line = sma(closes, trend)
+    mom = momentum(closes, mom_window)
+    out, holding = [], 0.0
+    for i, c in enumerate(closes):
+        if line[i] is not None and mom[i] is not None:
+            if holding == 0.0 and c < line[i] and mom[i] < 0:
+                holding = -1.0
+            elif holding == -1.0 and c > line[i]:
+                holding = 0.0
+        out.append(holding)
+    return out
+
+
+def strat_short_breakdown(bars, entry: int = 20, exit_: int = 10, **_) -> list[float]:
+    """做空破位：跌破 N 日低点做空，站回短高点平空（唐奇安反向）。"""
+    lows = _prior_low(bars, entry)
+    highs = _prior_high(bars, exit_)
+    out, holding = [], 0.0
+    for i, b in enumerate(bars):
+        if holding == 0.0 and lows[i] is not None and b.close < lows[i]:
+            holding = -1.0
+        elif holding == -1.0 and highs[i] is not None and b.close > highs[i]:
+            holding = 0.0
+        out.append(holding)
+    return out
+
+
+def strat_short_overbought(bars, window: int = 14, overbought: float = 75,
+                           exit_rsi: float = 50, trend: int = 200, **_) -> list[float]:
+    """做空超买回归：长期趋势向下时 RSI 超买反弹才做空，RSI 回中性平空。"""
+    closes = _closes(bars)
+    r = rsi(closes, window)
+    line = sma(closes, trend)
+    out, holding = [], 0.0
+    for i, c in enumerate(closes):
+        if r[i] is not None and line[i] is not None:
+            if holding == 0.0 and c < line[i] and r[i] >= overbought:
+                holding = -1.0
+            elif holding == -1.0 and r[i] <= exit_rsi:
+                holding = 0.0
+        out.append(holding)
+    return out
+
+
+def strat_long_short_trend(bars, trend: int = 200, mom_window: int = 60, **_) -> list[float]:
+    """多空趋势：均线上方+动量正做多，下方+动量负做空，其余空仓。"""
+    closes = _closes(bars)
+    line = sma(closes, trend)
+    mom = momentum(closes, mom_window)
+    out = []
+    for i, c in enumerate(closes):
+        if line[i] is None or mom[i] is None:
+            out.append(0.0)
+        elif c > line[i] and mom[i] > 0:
+            out.append(1.0)
+        elif c < line[i] and mom[i] < 0:
+            out.append(-1.0)
+        else:
+            out.append(0.0)
+    return out
+
+
+SHORT_STRATEGIES = ["short_trend", "short_breakdown",
+                    "short_overbought", "long_short_trend"]
+SHORT_INFO = {
+    "short_trend": "做空趋势（跌破长期均线+负动量）",
+    "short_breakdown": "做空破位（跌破 N 日低点）",
+    "short_overbought": "做空超买回归（下降趋势中 RSI 超买反弹）",
+    "long_short_trend": "多空趋势（上多下空，信号 -1/0/1）",
+}
+SHORT_STRATEGY_FUNCS: dict[str, Callable] = {
+    "short_trend": strat_short_trend,
+    "short_breakdown": strat_short_breakdown,
+    "short_overbought": strat_short_overbought,
+    "long_short_trend": strat_long_short_trend,
+}
+
+
+def staged_plan() -> dict:
+    """两阶段资金计划（前期现金只做多，后期保证金才模拟做空）。"""
+    return {
+        "phase1_cash_usd": PHASE1_CASH_USD,
+        "phase1_mode": "cash_long_only",
+        "ibkr_margin_min_equity_usd": IBKR_MARGIN_MIN_EQUITY_USD,
+        "phase2_mode": "margin_long_short_simulation_only",
+        "short_strategies": list(SHORT_STRATEGIES),
+        "live_trading": False,
+    }
+
+
 VALUE_STRATEGIES = ["buffett_value", "munger_value", "graham_value"]
 
 VALUE_INFO = {
@@ -976,6 +1079,7 @@ STRATEGY_DESCRIPTIONS = {
     "dual_filter": "均线金叉 + 长期趋势双重过滤",
     **{k: f"{v[0]}（{v[1]}）：{v[2]}" for k, v in MASTER_INFO.items()},
     **{k: f"{v[0]}（{v[1]}）：{v[2]}" for k, v in VALUE_INFO.items()},
+    **SHORT_INFO,
 }
 
 
@@ -992,6 +1096,11 @@ class BacktestConfig:
     stop_loss_pct: Optional[float] = None    # 如 0.08 = 跌 8% 止损
     take_profit_pct: Optional[float] = None  # 如 0.25 = 涨 25% 止盈
     risk_free_rate: float = 0.04   # 年化无风险利率（算 Sharpe 用）
+    account_mode: str = "cash"     # cash=前期只做多；margin=后期可模拟做空
+    margin_min_equity: float = IBKR_MARGIN_MIN_EQUITY_USD
+    short_initial_margin_pct: float = 0.50   # 模拟假设：隔夜初始保证金 50%
+    short_maintenance_margin_pct: float = 0.30  # 模拟假设：维持保证金 30%
+    short_borrow_fee_annual: float = 0.01    # 借券费年化假设 1%（实际逐股不同）
 
     def validate(self) -> None:
         if self.initial_cash <= 0:
@@ -1000,6 +1109,18 @@ class BacktestConfig:
             raise ValueError("position_fraction 必须在 (0, 1]")
         if self.commission_bps < 0 or self.slippage_bps < 0:
             raise ValueError("佣金/滑点不能为负")
+        if self.account_mode not in ("cash", "margin"):
+            raise ValueError("account_mode 只能是 cash 或 margin")
+        if self.account_mode == "margin" and self.initial_cash < self.margin_min_equity:
+            raise ValueError(
+                f"保证金阶段净值至少 USD {self.margin_min_equity:,.0f}"
+                f"（IBKR 门槛），当前 {self.initial_cash:,.2f} 只能现金只做多")
+        if not 0 < self.short_initial_margin_pct <= 1:
+            raise ValueError("short_initial_margin_pct 必须在 (0, 1]")
+        if not 0 < self.short_maintenance_margin_pct <= 1:
+            raise ValueError("short_maintenance_margin_pct 必须在 (0, 1]")
+        if self.short_borrow_fee_annual < 0:
+            raise ValueError("short_borrow_fee_annual 不能为负")
         for name, v in (("stop_loss_pct", self.stop_loss_pct),
                         ("take_profit_pct", self.take_profit_pct)):
             if v is not None and not 0 < v < 1:
@@ -1010,24 +1131,28 @@ def run_backtest(bars: Sequence[Bar], signals: Sequence[float],
                  config: BacktestConfig = BacktestConfig(),
                  strategy: str = "", params: Optional[dict] = None
                  ) -> BacktestResult:
-    """按目标仓位序列回测。
+    """按目标仓位序列回测（-1 做空 / 0 空仓 / 1 做多）。
 
-    执行模型：第 i 根收盘信号 -> 第 i+1 根开盘价成交，
-    买入价上浮滑点、卖出价下浮滑点，佣金按成交额比例扣。
-    止损/止盈在持仓日盘中检查：跳空越过触发价时按开盘价成交（更真实）。
-    最后一根 K 线收盘强制平仓计入交易（成本照扣），权益曲线含该成本。
+    前期 cash 模式：只允许 0/1，负信号直接报错（50 美元阶段不做空）。
+    后期 margin 模式：初始净值须 >= USD 2,000（IBKR 保证金门槛）才允许
+    负信号；做空计借券费，权益跌破维持保证金时按当日收盘模拟强平。
+    执行：第 i 根收盘信号 -> 第 i+1 根开盘成交，无未来函数。
+    仅模拟，不连券商、不下真单。
     """
     config.validate()
     if len(bars) != len(signals):
         raise ValueError("signals 长度必须与 bars 一致")
-    if any(s < 0 or s > 1 for s in signals):
-        raise ValueError("信号只能在 [0, 1]（只做多、不加杠杆）")
+    if any(s < -1 or s > 1 for s in signals):
+        raise ValueError("信号只能在 [-1, 1]")
+    if config.account_mode == "cash" and any(s < 0 for s in signals):
+        raise ValueError("现金阶段只做多：做空须先达到 USD 2,000 保证金门槛"
+                         "并使用 account_mode='margin'（仅模拟）")
 
     cash = config.initial_cash
-    shares = 0.0
+    shares = 0.0  # 正=多头，负=空头
     entry_price = entry_date = None
     entry_index = 0
-    entry_cost_basis = 0.0  # 含买入成本的总支出
+    entry_cash_flow = 0.0  # 开仓现金流：多头为负支出，空头为正收入
     trades: list[Trade] = []
     equity_curve: list[tuple[str, float]] = []
     total_costs = 0.0
@@ -1036,67 +1161,115 @@ def run_backtest(bars: Sequence[Bar], signals: Sequence[float],
     comm = config.commission_bps / 10_000
     slip = config.slippage_bps / 10_000
 
-    def buy(i: int, price: float) -> None:
+    def equity_at(price: float) -> float:
+        return cash + shares * price
+
+    def open_position(i: int, price: float, direction: float) -> None:
         nonlocal cash, shares, entry_price, entry_date, entry_index
-        nonlocal entry_cost_basis, total_costs, turnover_notional
-        exec_price = price * (1 + slip)
-        budget = cash * config.position_fraction
-        # 预算含佣金：shares * exec_price * (1+comm) = budget
-        qty = budget / (exec_price * (1 + comm))
-        notional = qty * exec_price
-        fee = notional * comm
-        cash -= notional + fee
-        shares = qty
+        nonlocal entry_cash_flow, total_costs, turnover_notional
+        eq = equity_at(price)
+        if eq <= 0:
+            return
+        notional_target = eq * config.position_fraction
+        if direction < 0:
+            # 初始保证金约束：名义市值 <= 权益 / 初始保证金比例
+            notional_target = min(
+                notional_target, eq / config.short_initial_margin_pct)
+            exec_price = price * (1 - slip)  # 卖空成交价下浮
+            qty = notional_target / exec_price
+            notional = qty * exec_price
+            fee = notional * comm
+            cash += notional - fee
+            shares = -qty
+            entry_cash_flow = notional - fee
+        else:
+            exec_price = price * (1 + slip)
+            budget = min(cash, notional_target) if config.account_mode == "cash" else notional_target
+            if budget <= 0:
+                return
+            qty = budget / (exec_price * (1 + comm))
+            notional = qty * exec_price
+            fee = notional * comm
+            cash -= notional + fee
+            shares = qty
+            entry_cash_flow = -(notional + fee)
         entry_price, entry_date, entry_index = exec_price, bars[i].date, i
-        entry_cost_basis = notional + fee
-        total_costs += fee + qty * price * slip
+        total_costs += fee + abs(shares) * price * slip
         turnover_notional += notional
 
-    def sell(i: int, price: float, reason: str) -> None:
+    def close_position(i: int, price: float, reason: str) -> None:
         nonlocal cash, shares, total_costs, turnover_notional
-        exec_price = price * (1 - slip)
-        notional = shares * exec_price
-        fee = notional * comm
-        proceeds = notional - fee
-        cash += proceeds
-        pnl = proceeds - entry_cost_basis
+        if shares == 0:
+            return
+        qty = abs(shares)
+        if shares > 0:  # 卖出多头
+            exec_price = price * (1 - slip)
+            notional = qty * exec_price
+            fee = notional * comm
+            cash_flow = notional - fee
+        else:           # 买回空头
+            exec_price = price * (1 + slip)
+            notional = qty * exec_price
+            fee = notional * comm
+            cash_flow = -(notional + fee)
+        cash += cash_flow
+        pnl = entry_cash_flow + cash_flow
+        basis = abs(entry_cash_flow)
         trades.append(Trade(
             entry_date=entry_date, entry_price=entry_price,
             exit_date=bars[i].date, exit_price=exec_price,
             shares=shares, pnl=pnl,
-            return_pct=pnl / entry_cost_basis if entry_cost_basis else 0.0,
+            return_pct=pnl / basis if basis else 0.0,
             holding_days=i - entry_index, exit_reason=reason))
-        total_costs += fee + shares * price * slip
+        total_costs += fee + qty * price * slip
         turnover_notional += notional
         shares = 0.0
 
     for i, bar in enumerate(bars):
-        # 1) 开盘执行昨日信号
         if i > 0:
             target = signals[i - 1]
-            if target > 0 and shares == 0:
-                buy(i, bar.open)
-            elif target == 0 and shares > 0:
-                sell(i, bar.open, "signal")
-        # 2) 盘中止损/止盈（开盘已越过触发价则按开盘价）
-        if shares > 0 and entry_price:
-            if config.stop_loss_pct:
-                stop = entry_price * (1 - config.stop_loss_pct)
-                if bar.low <= stop:
-                    sell(i, min(bar.open, stop) if bar.open < stop else stop,
-                         "stop_loss")
-            if shares > 0 and config.take_profit_pct:
-                target_px = entry_price * (1 + config.take_profit_pct)
-                if bar.high >= target_px:
-                    sell(i, max(bar.open, target_px)
-                         if bar.open > target_px else target_px, "take_profit")
-        if shares > 0:
+            current = 1.0 if shares > 0 else (-1.0 if shares < 0 else 0.0)
+            if target == 0 and shares != 0:
+                close_position(i, bar.open, "signal")
+            elif target != 0 and current != target:
+                if shares != 0:
+                    close_position(i, bar.open, "flip")
+                open_position(i, bar.open, target)
+        # 盘中止损/止盈（多空方向相反；跳空按开盘价）
+        if shares != 0 and entry_price:
+            if shares > 0:
+                if config.stop_loss_pct:
+                    stop = entry_price * (1 - config.stop_loss_pct)
+                    if bar.low <= stop:
+                        close_position(i, min(bar.open, stop) if bar.open < stop else stop, "stop_loss")
+                if shares > 0 and config.take_profit_pct:
+                    tp = entry_price * (1 + config.take_profit_pct)
+                    if bar.high >= tp:
+                        close_position(i, max(bar.open, tp) if bar.open > tp else tp, "take_profit")
+            else:
+                if config.stop_loss_pct:
+                    stop = entry_price * (1 + config.stop_loss_pct)
+                    if bar.high >= stop:
+                        close_position(i, max(bar.open, stop) if bar.open > stop else stop, "stop_loss")
+                if shares < 0 and config.take_profit_pct:
+                    tp = entry_price * (1 - config.take_profit_pct)
+                    if bar.low <= tp:
+                        close_position(i, min(bar.open, tp) if bar.open < tp else tp, "take_profit")
+        # 做空借券费（按日计提）+ 维持保证金强平模拟
+        if shares < 0:
+            borrow = abs(shares) * bar.close * config.short_borrow_fee_annual / TRADING_DAYS
+            cash -= borrow
+            total_costs += borrow
+            eq = equity_at(bar.close)
+            maint = config.short_maintenance_margin_pct * abs(shares) * bar.close
+            if eq < maint:
+                close_position(i, bar.close, "margin_call")
+        if shares != 0:
             held_days += 1
-        equity_curve.append((bar.date, cash + shares * bar.close))
+        equity_curve.append((bar.date, equity_at(bar.close)))
 
-    # 期末强制平仓，权益曲线末点修正为扣成本后的现金
-    if shares > 0:
-        sell(len(bars) - 1, bars[-1].close, "end_of_data")
+    if shares != 0:
+        close_position(len(bars) - 1, bars[-1].close, "end_of_data")
         equity_curve[-1] = (bars[-1].date, cash)
 
     result = BacktestResult(
@@ -1114,9 +1287,13 @@ def run_backtest(bars: Sequence[Bar], signals: Sequence[float],
 def backtest_strategy(bars: Sequence[Bar], strategy: str,
                       config: BacktestConfig = BacktestConfig(),
                       **params) -> BacktestResult:
-    if strategy not in STRATEGIES:
-        raise ValueError(f"未知策略 {strategy!r}，可选: {', '.join(STRATEGIES)}")
-    signals = STRATEGIES[strategy](bars, **params)
+    funcs = {**STRATEGIES, **SHORT_STRATEGY_FUNCS}
+    if strategy not in funcs:
+        raise ValueError(f"未知策略 {strategy!r}，可选: {', '.join(funcs)}")
+    if strategy in SHORT_STRATEGY_FUNCS and config.account_mode != "margin":
+        raise ValueError("做空策略仅限后期保证金阶段模拟："
+                         "净值 >= USD 2,000 且 account_mode='margin'")
+    signals = funcs[strategy](bars, **params)
     return run_backtest(bars, signals, config, strategy, params)
 
 
@@ -1556,6 +1733,10 @@ def _add_common(p: argparse.ArgumentParser) -> None:
     p.add_argument("--take-profit", type=float, default=None,
                    help="止盈比例，如 0.25")
     p.add_argument("--risk-free-rate", type=float, default=0.04)
+    p.add_argument("--account-mode", choices=["cash", "margin"], default="cash",
+                   help="cash=前期只做多；margin=后期>=2000美元可模拟做空")
+    p.add_argument("--borrow-fee-annual", type=float, default=0.01,
+                   help="做空借券费年化假设，如 0.01=1%%")
 
 
 def _load_bars(args) -> list[Bar]:
@@ -1571,7 +1752,9 @@ def _config(args) -> BacktestConfig:
         slippage_bps=args.slippage_bps,
         position_fraction=args.position_fraction,
         stop_loss_pct=args.stop_loss, take_profit_pct=args.take_profit,
-        risk_free_rate=args.risk_free_rate)
+        risk_free_rate=args.risk_free_rate,
+        account_mode=getattr(args, "account_mode", "cash"),
+        short_borrow_fee_annual=getattr(args, "borrow_fee_annual", 0.01))
 
 
 def _parse_params(pairs: Optional[list[str]]) -> dict:
@@ -1596,7 +1779,7 @@ def _print_leaderboard(bars, config, names) -> None:
     for r in compare_strategies(bars, config, names):
         m = r.metrics
         info = MASTER_INFO.get(r.strategy) or VALUE_INFO.get(r.strategy)
-        label = info[0].split(" ")[-1] if info else r.strategy
+        label = info[0].split(" ")[-1] if info else SHORT_INFO.get(r.strategy, r.strategy)
         print(f"{r.strategy:18s} {_pct(m['total_return']):>9s} "
               f"{_pct(m['cagr']):>8s} {m['sharpe']:7.2f} "
               f"{_pct(m['max_drawdown']):>9s} "
@@ -1605,12 +1788,12 @@ def _print_leaderboard(bars, config, names) -> None:
 
 def main(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(
-        description="美股量化回测工具（纯标准库，只做多、不加杠杆）")
+        description="美股量化回测工具（纯标准库；前期50美元现金只做多，后期>=2000美元保证金模拟做空）")
     sub = parser.add_subparsers(dest="cmd")
 
     p = sub.add_parser("backtest", help="跑单个策略回测")
     _add_common(p)
-    p.add_argument("--strategy", default="sma_cross", choices=list(STRATEGIES))
+    p.add_argument("--strategy", default="sma_cross", choices=list(STRATEGIES)+SHORT_STRATEGIES)
     p.add_argument("--param", action="append",
                    help="策略参数 key=value，可重复，如 --param fast=10")
     p.add_argument("--report", help="Markdown 报告输出路径")
@@ -1635,16 +1818,22 @@ def main(argv: Optional[list[str]] = None) -> int:
                        help="三个价值投资策略排行榜（巴菲特DCF版 vs 芒格伟大公司版 vs 格雷厄姆安全边际版）")
     _add_common(p)
 
+    p = sub.add_parser("short", help="后期做空/多空策略排行榜（保证金模拟，>=2000美元）")
+    _add_common(p)
+
+    p = sub.add_parser("staged", help="两阶段：50美元现金只做多 -> 2000美元保证金模拟做空")
+    p.add_argument("--csv", help="OHLCV CSV 路径；不给则用合成演示数据")
+
     p = sub.add_parser("sweep", help="参数网格扫描（注意过拟合）")
     _add_common(p)
-    p.add_argument("--strategy", default="sma_cross", choices=list(STRATEGIES))
+    p.add_argument("--strategy", default="sma_cross", choices=list(STRATEGIES)+SHORT_STRATEGIES)
     p.add_argument("--grid", action="append", required=True,
                    help="如 --grid fast=5,10,20 --grid slow=40,60,90")
     p.add_argument("--top", type=int, default=10)
 
     p = sub.add_parser("walkforward", help="走步样本外验证")
     _add_common(p)
-    p.add_argument("--strategy", default="sma_cross", choices=list(STRATEGIES))
+    p.add_argument("--strategy", default="sma_cross", choices=list(STRATEGIES)+SHORT_STRATEGIES)
     p.add_argument("--train", type=int, default=504, help="训练段天数")
     p.add_argument("--test", type=int, default=126, help="测试段天数")
 
@@ -1672,6 +1861,9 @@ def main(argv: Optional[list[str]] = None) -> int:
         print("\n三个价值投资策略（基本面版）：")
         for name in VALUE_STRATEGIES:
             print(f"  {name:18s} {STRATEGY_DESCRIPTIONS[name]}")
+        print("\n后期做空/多空策略（仅保证金模拟，净值>=USD 2,000）：")
+        for name in SHORT_STRATEGIES:
+            print(f"  {name:18s} {SHORT_INFO[name]}")
         print("\n经典技术策略：")
         for name, desc in STRATEGY_DESCRIPTIONS.items():
             if name not in MASTER_STRATEGIES and name not in VALUE_STRATEGIES:
@@ -1683,6 +1875,23 @@ def main(argv: Optional[list[str]] = None) -> int:
         write_csv(bars, args.out)
         print(f"已写 {len(bars)} 根合成 K 线到 {args.out}"
               f"（{bars[0].date} → {bars[-1].date}，虚构数据）")
+        return 0
+
+    if args.cmd == "staged":
+        bars = _load_bars(args)
+        plan = staged_plan()
+        print(f"两阶段计划：前期 USD {plan['phase1_cash_usd']:.0f} 现金只做多；"
+              f"净值达到 IBKR 保证金门槛 USD {plan['ibkr_margin_min_equity_usd']:,.0f} 后，"
+              "才模拟做空（不连券商、不下真单）。\n")
+        print("【前期】50 美元现金 · 十大高手只做多：")
+        _print_leaderboard(bars, BacktestConfig(initial_cash=PHASE1_CASH_USD),
+                           MASTER_STRATEGIES)
+        print("\n【后期】2,000 美元保证金 · 做空/多空模拟：")
+        _print_leaderboard(
+            bars,
+            BacktestConfig(initial_cash=IBKR_MARGIN_MIN_EQUITY_USD,
+                           account_mode="margin"),
+            SHORT_STRATEGIES)
         return 0
 
     bars = _load_bars(args)
@@ -1717,6 +1926,16 @@ def main(argv: Optional[list[str]] = None) -> int:
         if args.trades_csv:
             write_trades_csv(result, args.trades_csv)
             print(f"交易记录已写 {args.trades_csv}")
+        return 0
+
+    if args.cmd == "short":
+        if config.account_mode != "margin":
+            config.account_mode = "margin"
+        if config.initial_cash < IBKR_MARGIN_MIN_EQUITY_USD:
+            config.initial_cash = IBKR_MARGIN_MIN_EQUITY_USD
+            print(f"（保证金模拟净值按门槛 USD {IBKR_MARGIN_MIN_EQUITY_USD:,.0f} 计）")
+        print("后期做空/多空策略（保证金模拟，含借券费与维持保证金强平）：\n")
+        _print_leaderboard(bars, config, SHORT_STRATEGIES)
         return 0
 
     if args.cmd in ("compare", "masters", "value"):
