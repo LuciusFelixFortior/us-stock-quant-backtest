@@ -7,7 +7,7 @@ Ten legendary investors, one backtesting machine. Rules-based, long-only
 interpretations of the frameworks of Buffett, Munger, Graham, Soros,
 Druckenmiller, Rogers, Livermore, O'Neil, Darvas and Lynch — plus ten
 classic technical strategies — plus two fundamental value strategies
-(Buffett-style DCF and Graham-style margin of safety). Next-bar
+(Buffett-style DCF, Munger-style quality-at-a-fair-price and Graham-style margin of safety). Next-bar
 execution (no lookahead),
 commissions + slippage, full performance metrics, parameter sweeps,
 walk-forward validation and Monte Carlo resampling. Bring your own
@@ -697,9 +697,10 @@ def strat_lynch(bars, trend: int = 200, pullback: int = 20,
 
 
 # --------------------------------------------------------------------------
-# 两个价值投资策略（基本面版）：十大高手里价值派的“真估值”版本。
-# 上面的 buffett/graham 是只用 K 线的价格版；这里两个直接算内在价值：
+# 三个价值投资策略（基本面版）：十大高手里价值派的“真估值”版本。
+# 上面的 buffett/munger/graham 是只用 K 线的价格版；这里三个直接算内在价值：
 #   buffett_value —— 巴菲特式：好公司（ROE 过关）+ DCF 内在价值打折买入
+#   munger_value  —— 芒格式：伟大公司（高 ROIC、低负债）+ 合理价格，买后坐着不动
 #   graham_value  —— 格雷厄姆式：Graham Number 估值 + 安全边际买入
 # 基本面参数（eps/bvps/fcf_per_share/roe）可以传单个数字，也可以传与
 # K 线等长的序列（逐日基本面）。传序列时请用“财报披露日之后才出现”
@@ -821,11 +822,86 @@ def strat_buffett_value(bars, fcf_per_share=None, roe=None,
     return out
 
 
-VALUE_STRATEGIES = ["buffett_value", "graham_value"]
+def munger_inversion_check(roic, debt_to_equity, fcf_per_share,
+                           min_roic: float = 0.20,
+                           max_debt_to_equity: float = 0.50) -> list[str]:
+    """芒格逆向思维清单：先想什么会让这笔投资变蠢，逐条排除。
+
+    返回没过关的理由列表，空列表 = 过关。查三件蠢事：赚钱能力
+    平庸（ROIC 不够高）、靠借钱撑场面（负债权益比太高）、
+    账面利润变不成现金（每股自由现金流非正）。数据缺失也算没过关——
+    芒格说不知道就别下注。
+    """
+    reasons = []
+    if roic is None:
+        reasons.append("ROIC 缺失：不知道它赚不赚钱")
+    elif roic < min_roic:
+        reasons.append(f"ROIC {roic:.0%} < {min_roic:.0%}：赚钱能力平庸")
+    if debt_to_equity is None:
+        reasons.append("负债权益比缺失：不知道它欠多少钱")
+    elif debt_to_equity > max_debt_to_equity:
+        reasons.append(
+            f"负债权益比 {debt_to_equity:.2f} > {max_debt_to_equity:.2f}：杠杆太高")
+    if fcf_per_share is None or fcf_per_share <= 0:
+        reasons.append("每股自由现金流非正：利润变不成现金")
+    return reasons
+
+
+def strat_munger_value(bars, fcf_per_share=None, roic=None,
+                       debt_to_equity=None, growth: float = 0.05,
+                       discount_rate: float = 0.10, years: int = 10,
+                       terminal_growth: float = 0.025,
+                       margin: float = 0.10, min_roic: float = 0.20,
+                       max_debt_to_equity: float = 0.50,
+                       sell_at: float = 1.15, **_) -> list[float]:
+    """芒格价值投资（基本面版）：伟大公司 + 合理价格，买后坐着不动。
+
+    和巴菲特版的区别在芒格的两句话：①“以合理价格买伟大公司，
+    胜过以便宜价格买平庸公司”——质量门槛更严（ROIC ≥ 20% 且
+    负债权益比 ≤ 0.5，先过逆向清单排除蠢事），价格只要求比 DCF
+    内在价值便宜 10%（合理价即可，不等大甩卖）；②“大钱在等待中
+    赚”——买入后坐着不动，股价涨到内在价值 1.15 倍（明显高估）
+    或质量变质（ROIC 跌破门槛七成、负债涨过上限 1.5 倍）才卖，
+    涨到内在价值本身不卖。交易比巴菲特版更少。
+    示例：--param fcf_per_share=6 --param roic=0.25 --param debt_to_equity=0.3
+    （换成你股票的真实财报数字；ROIC 看多年平均，别拿单年峰值糊弄自己）。
+    """
+    if not 0 <= margin < 1:
+        raise ValueError("margin 必须在 [0, 1)")
+    if sell_at <= 0:
+        raise ValueError("sell_at 必须为正")
+    if min_roic < 0 or max_debt_to_equity < 0:
+        raise ValueError("min_roic / max_debt_to_equity 不能为负")
+    n = len(bars)
+    fcf_s = _fundamental_series(fcf_per_share, n, "fcf_per_share", 6.0)
+    roic_s = _fundamental_series(roic, n, "roic", 0.25)
+    debt_s = _fundamental_series(debt_to_equity, n, "debt_to_equity", 0.30)
+    out, holding = [], 0.0
+    for i, b in enumerate(bars):
+        iv = dcf_intrinsic_value(fcf_s[i], growth, discount_rate,
+                                 years, terminal_growth)
+        clean = not munger_inversion_check(
+            roic_s[i], debt_s[i], fcf_s[i], min_roic, max_debt_to_equity)
+        broken = (roic_s[i] is None or roic_s[i] < min_roic * 0.7
+                  or debt_s[i] is None
+                  or debt_s[i] > max_debt_to_equity * 1.5)
+        if iv is None:
+            holding = 0.0
+        elif holding == 0.0 and clean and b.close <= iv * (1 - margin):
+            holding = 1.0
+        elif holding == 1.0 and (b.close >= iv * sell_at or broken):
+            holding = 0.0
+        out.append(holding)
+    return out
+
+
+VALUE_STRATEGIES = ["buffett_value", "munger_value", "graham_value"]
 
 VALUE_INFO = {
     "buffett_value": ("Warren Buffett 巴菲特价值投资", "价值投资",
                       "好公司（ROE 过关）+ DCF 内在价值打折买入，长期持有"),
+    "munger_value": ("Charlie Munger 芒格价值投资", "价值投资",
+                     "伟大公司（高 ROIC、低负债）合理价买入，坐着不动"),
     "graham_value": ("Benjamin Graham 格雷厄姆价值投资", "价值投资",
                      "Graham Number 估值，安全边际够厚才买，回到估值就卖"),
 }
@@ -881,8 +957,9 @@ STRATEGIES: dict[str, Callable] = {
     "oneil": strat_oneil,
     "darvas": strat_darvas,
     "lynch": strat_lynch,
-    # 两个价值投资（基本面版）
+    # 三个价值投资（基本面版）
     "buffett_value": strat_buffett_value,
+    "munger_value": strat_munger_value,
     "graham_value": strat_graham_value,
 }
 
@@ -1549,13 +1626,13 @@ def main(argv: Optional[list[str]] = None) -> int:
     p.add_argument("--masters", action="store_true",
                    help="只比十大高手策略")
     p.add_argument("--value", action="store_true",
-                   help="只比两个价值投资策略（基本面版）")
+                   help="只比三个价值投资策略（基本面版）")
 
     p = sub.add_parser("masters", help="十大高手排行榜（同数据同成本）")
     _add_common(p)
 
     p = sub.add_parser("value",
-                       help="两个价值投资策略排行榜（巴菲特DCF版 vs 格雷厄姆安全边际版）")
+                       help="三个价值投资策略排行榜（巴菲特DCF版 vs 芒格伟大公司版 vs 格雷厄姆安全边际版）")
     _add_common(p)
 
     p = sub.add_parser("sweep", help="参数网格扫描（注意过拟合）")
@@ -1592,7 +1669,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         print("十大高手致敬版：")
         for name in MASTER_STRATEGIES:
             print(f"  {name:18s} {STRATEGY_DESCRIPTIONS[name]}")
-        print("\n两个价值投资策略（基本面版）：")
+        print("\n三个价值投资策略（基本面版）：")
         for name in VALUE_STRATEGIES:
             print(f"  {name:18s} {STRATEGY_DESCRIPTIONS[name]}")
         print("\n经典技术策略：")
@@ -1645,7 +1722,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     if args.cmd in ("compare", "masters", "value"):
         if args.cmd == "value" or getattr(args, "value", False):
             names = VALUE_STRATEGIES
-            print("两个价值投资策略（基本面版，同数据、同成本、只做多）：")
+            print("三个价值投资策略（基本面版，同数据、同成本、只做多）：")
             print("注：基本面参数为虚构示例，跑真实股票请用 backtest "
                   "--param 换成该公司财报数字。\n")
         elif args.cmd == "masters" or args.masters:

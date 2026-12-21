@@ -9,15 +9,16 @@ frameworks of ten legendary investors into rules you can actually run:
 Druckenmiller, Jim Rogers, Jesse Livermore, William O'Neil, Nicolas
 Darvas and Peter Lynch** — three value investors, three macro minds,
 three short-term traders, one growth legend. Plus ten classic technical
-strategies — and two fundamental value-investing strategies that actually
-compute intrinsic value: Buffett-style DCF (`buffett_value`) and
+strategies — and three fundamental value-investing strategies that actually
+compute intrinsic value: Buffett-style DCF (`buffett_value`),
+Munger-style great-company-at-a-fair-price (`munger_value`) and
 Graham-style margin of safety (`graham_value`). Pure Python standard library, **no pip install**, long-only,
 no leverage, no shorting, no lookahead.
 
 把十位投资大师的公开框架翻译成能跑的代码：3 位价值派（巴菲特、芒格、
 格雷厄姆）+ 3 位宏观派（索罗斯、德鲁肯米勒、罗杰斯）+ 3 位短线派
 （利弗莫尔、欧奈尔、达瓦斯）+ 1 位成长派（林奇）。同一份数据、同一套
-成本、同一台回测引擎，谁赢谁输，一跑便知。另外还有两个真正算
+成本、同一台回测引擎，谁赢谁输，一跑便知。另外还有三个真正算
 内在价值的价值投资策略（见下）。
 
 ```bash
@@ -76,18 +77,19 @@ CSV，排名完全可能反过来——这恰恰是重点：没有哪位大师�
 - 价值派在本工具里是“主线”，宏观与短线派建议先模拟验证；
   只做多、不加杠杆、不做空、不高频。
 
-## 两个价值投资策略（基本面版）
+## 三个价值投资策略（基本面版）
 
-十大高手里的价值派是只用 K 线的“价格版”；这两个是**真估值版**——
+十大高手里的价值派是只用 K 线的“价格版”；这三个是**真估值版**——
 把财报数字算成内在价值，价格够便宜才买：
 
 | 策略 | 价值投资流派 | 规则一句话 |
 |---|---|---|
 | `buffett_value` | 巴菲特：好公司 + 合理价格 | ROE ≥ 15%（质量门槛）且股价 ≤ DCF 内在价值 × 0.75 才买，涨到内在价值或 ROE 变质才卖 |
+| `munger_value` | 芒格：伟大公司 + 合理价格 | 先过逆向清单（ROIC ≥ 20%、负债权益比 ≤ 0.5、现金流为正），股价 ≤ DCF 内在价值 × 0.9 就买，涨到 1.15 倍或质量变质才卖，坐着不动 |
 | `graham_value` | 格雷厄姆：安全边际 | 内在价值 = Graham Number = √(22.5 × EPS × 每股净资产)，股价便宜 30% 以上才买，回到估值 95% 就卖 |
 
 ```bash
-python3 main.py value                       # 两个价值策略排行榜（演示数据）
+python3 main.py value                       # 三个价值策略排行榜（演示数据）
 python3 main.py compare --csv your.csv --value
 
 # 跑真实股票：基本面参数换成该公司自己的财报数字（示例为虚构）
@@ -96,12 +98,17 @@ python3 main.py backtest --csv your.csv --strategy graham_value \
 python3 main.py backtest --csv your.csv --strategy buffett_value \
     --param fcf_per_share=6 --param roe=0.18 --param growth=0.06 \
     --param discount_rate=0.10 --chart
+python3 main.py backtest --csv your.csv --strategy munger_value \
+    --param fcf_per_share=6 --param roic=0.25 --param debt_to_equity=0.3 \
+    --param growth=0.05 --chart
 ```
 
 参数说明：`eps` 每股收益、`bvps` 每股净资产、`fcf_per_share`
 每股自由现金流、`roe` 净资产收益率（0.18 = 18%）、`growth`
 未来现金流增速、`discount_rate` 折现率、`margin` 安全边际、
-`min_roe` 质量门槛、`sell_at` 卖出价 = 内在价值的倍数。
+`min_roe` 质量门槛、`roic` 投入资本回报率、`debt_to_equity`
+负债权益比、`min_roic` / `max_debt_to_equity` 芒格逆向清单门槛、
+`sell_at` 卖出价 = 内在价值的倍数。
 
 **诚实警告**：①默认值是与演示数据配套的虚构示例，跑真实股票
 必须换财报数字；②传单个数字 = 假设整个回测期基本面不变，
@@ -129,11 +136,11 @@ python3 main.py backtest --csv your.csv --strategy buffett_value \
 
 ```bash
 python3 main.py                 # 十大高手排行榜演示 + 零配置
-python3 main.py strategies      # 列出全部 22 个策略
+python3 main.py strategies      # 列出全部 23 个策略
 python3 main.py masters --csv your.csv     # 十大高手同数据排行榜
-python3 main.py compare --csv your.csv     # 全部 22 个策略对比
+python3 main.py compare --csv your.csv     # 全部 23 个策略对比
 python3 main.py compare --csv your.csv --masters   # 只比十大高手
-python3 main.py value --csv your.csv       # 只比两个价值投资策略
+python3 main.py value --csv your.csv       # 只比三个价值投资策略
 
 # 单跑一位大师，带权益曲线、报告、蒙特卡洛
 python3 main.py backtest --csv your.csv --strategy buffett \
@@ -190,9 +197,10 @@ for r in q.compare_strategies(bars, strategies=q.MASTER_STRATEGIES):
 result = q.backtest_strategy(bars, "buffett",
                              q.BacktestConfig(stop_loss_pct=0.08))
 
-# 两个价值投资（基本面版）：参数换成该公司财报数字
+# 三个价值投资（基本面版）：参数换成该公司财报数字
 print(q.graham_number(eps=8, bvps=50))          # 格雷厄姆内在价值
 print(q.dcf_intrinsic_value(6.0, growth=0.06))  # 巴菲特式 DCF 内在价值
+print(q.munger_inversion_check(0.25, 0.3, 6.0))  # 芒格逆向清单，[] = 过关
 for r in q.compare_strategies(bars, strategies=q.VALUE_STRATEGIES):
     print(r.strategy, r.metrics["total_return"], r.metrics["max_drawdown"])
 # 基本面也可传等长序列（逐日、财报披露后才更新，防未来函数）：
@@ -214,7 +222,7 @@ momentum / rolling_volatility / donchian`。
 ## 测试
 
 ```bash
-python3 -m unittest -v    # 51 个测试，覆盖指标/引擎/十大高手/两个价值投资/防过拟合/CLI
+python3 -m unittest -v    # 54 个测试，覆盖指标/引擎/十大高手/三个价值投资/防过拟合/CLI
 ```
 
 ## 免责声明

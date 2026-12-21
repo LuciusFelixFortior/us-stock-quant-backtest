@@ -222,11 +222,11 @@ class TestTenMasters(unittest.TestCase):
 
 
 class TestValueInvesting(unittest.TestCase):
-    """两个价值投资策略（基本面版）：巴菲特 DCF + 格雷厄姆安全边际。"""
+    """三个价值投资策略（基本面版）：巴菲特 DCF + 芒格伟大公司合理价 + 格雷厄姆安全边际。"""
 
     def test_registered(self):
         self.assertEqual(q.VALUE_STRATEGIES,
-                         ["buffett_value", "graham_value"])
+                         ["buffett_value", "munger_value", "graham_value"])
         for name in q.VALUE_STRATEGIES:
             self.assertIn(name, q.STRATEGIES)
             self.assertIn(name, q.VALUE_INFO)
@@ -276,6 +276,37 @@ class TestValueInvesting(unittest.TestCase):
         bars = make_bars([75, 80, 82])
         sig = q.strat_buffett_value(
             bars, fcf_per_share=6, roe=[0.18, 0.18, 0.05])
+        self.assertEqual(sig, [1.0, 1.0, 0.0])
+
+
+    def test_munger_inversion_check(self):
+        self.assertEqual(q.munger_inversion_check(0.25, 0.3, 6.0), [])
+        self.assertTrue(q.munger_inversion_check(0.10, 0.3, 6.0))   # ROIC 平庸
+        self.assertTrue(q.munger_inversion_check(0.25, 1.2, 6.0))   # 杠杆太高
+        self.assertTrue(q.munger_inversion_check(0.25, 0.3, -1))    # 没现金流
+        self.assertTrue(q.munger_inversion_check(None, 0.3, 6.0))   # 不知道别下注
+
+    def test_munger_value_fair_price_and_sit(self):
+        # DCF 内在价值约 98（growth=0.05）；合理价买入线约 88，
+        # 涨到内在价值不卖（坐着不动），涨过 1.15 倍才卖
+        bars = make_bars([95, 85, 98, 105, 114])
+        self.assertEqual(
+            q.strat_munger_value(bars, fcf_per_share=6, roic=0.25,
+                                 debt_to_equity=0.3),
+            [0.0, 1.0, 1.0, 1.0, 0.0])
+        # 质量不过关（ROIC 平庸/杠杆高）再便宜也不买
+        self.assertEqual(
+            q.strat_munger_value(bars, fcf_per_share=6, roic=0.10,
+                                 debt_to_equity=0.3), [0.0] * 5)
+        self.assertEqual(
+            q.strat_munger_value(bars, fcf_per_share=6, roic=0.25,
+                                 debt_to_equity=1.2), [0.0] * 5)
+
+    def test_munger_value_sells_when_quality_breaks(self):
+        bars = make_bars([85, 88, 90])
+        sig = q.strat_munger_value(
+            bars, fcf_per_share=6, roic=[0.25, 0.25, 0.10],
+            debt_to_equity=0.3)
         self.assertEqual(sig, [1.0, 1.0, 0.0])
 
     def test_fundamental_series_length_checked(self):
