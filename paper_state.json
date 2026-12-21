@@ -1,0 +1,145 @@
+{
+  "version": 1,
+  "market": "us_stock",
+  "inception_at_utc": "2026-12-21T12:16:06.708508+00:00",
+  "inception_market_date": "2026-12-21",
+  "initial_cash_per_strategy": 100.0,
+  "symbols": [
+    "SPY"
+  ],
+  "strategies": [
+    "buffett",
+    "munger",
+    "graham",
+    "soros",
+    "druckenmiller",
+    "rogers",
+    "livermore",
+    "oneil",
+    "darvas",
+    "lynch"
+  ],
+  "fee_bps": 5.0,
+  "slippage_bps": 2.0,
+  "execute_not_before": "2026-12-21",
+  "last_processed_date": "2026-12-18",
+  "signal_date": "2026-12-18",
+  "pending_weights": {
+    "buffett": {
+      "SPY": 0.0
+    },
+    "munger": {
+      "SPY": 0.0
+    },
+    "graham": {
+      "SPY": 0.0
+    },
+    "soros": {
+      "SPY": 0.0
+    },
+    "druckenmiller": {
+      "SPY": 0.0
+    },
+    "rogers": {
+      "SPY": 0.0
+    },
+    "livermore": {
+      "SPY": 0.0
+    },
+    "oneil": {
+      "SPY": 0.0
+    },
+    "darvas": {
+      "SPY": 1.0
+    },
+    "lynch": {
+      "SPY": 0.0
+    }
+  },
+  "accounts": {
+    "buffett": {
+      "sleeves": {
+        "SPY": {
+          "cash": 100.0,
+          "shares": 0.0
+        }
+      }
+    },
+    "munger": {
+      "sleeves": {
+        "SPY": {
+          "cash": 100.0,
+          "shares": 0.0
+        }
+      }
+    },
+    "graham": {
+      "sleeves": {
+        "SPY": {
+          "cash": 100.0,
+          "shares": 0.0
+        }
+      }
+    },
+    "soros": {
+      "sleeves": {
+        "SPY": {
+          "cash": 100.0,
+          "shares": 0.0
+        }
+      }
+    },
+    "druckenmiller": {
+      "sleeves": {
+        "SPY": {
+          "cash": 100.0,
+          "shares": 0.0
+        }
+      }
+    },
+    "rogers": {
+      "sleeves": {
+        "SPY": {
+          "cash": 100.0,
+          "shares": 0.0
+        }
+      }
+    },
+    "livermore": {
+      "sleeves": {
+        "SPY": {
+          "cash": 100.0,
+          "shares": 0.0
+        }
+      }
+    },
+    "oneil": {
+      "sleeves": {
+        "SPY": {
+          "cash": 100.0,
+          "shares": 0.0
+        }
+      }
+    },
+    "darvas": {
+      "sleeves": {
+        "SPY": {
+          "cash": 100.0,
+          "shares": 0.0
+        }
+      }
+    },
+    "lynch": {
+      "sleeves": {
+        "SPY": {
+          "cash": 100.0,
+          "shares": 0.0
+        }
+      }
+    }
+  },
+  "history": [],
+  "main_strategy": null,
+  "main_since": null,
+  "main_switches": []
+}
