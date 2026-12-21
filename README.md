@@ -219,10 +219,26 @@ result = q.run_backtest(bars, my_strategy(bars))
 指标函数可单独用：`sma / ema / rsi / macd / bollinger / atr /
 momentum / rolling_volatility / donchian`。
 
+## 免费云部署：GitHub Actions 模拟盘（¥0、无需绑卡）
+
+公开仓库的 GitHub Actions 免费运行，不用买服务器、不用绑信用卡：
+
+- **自动跑**：每个美股交易日收盘后（UTC 22:30，北京时间次日 06:30）
+  自动抓 SPY 近 5 年日线（Yahoo 免费接口，无 key），跑十大高手 +
+  价值投资三人组排行榜，报告提交回仓库 `reports/latest.md`。
+- **一键跑**：仓库页 → **Actions** → *Paper Trading Simulation* →
+  **Run workflow**，可改标的（如 QQQ），点一下就跑。
+- **看结果**：`reports/latest.md` 是最新日报，`reports/paper-日期.md`
+  是历史存档；Actions 运行页的 Summary 也能直接看。
+- **纯模拟**：不连券商、不下真单、不动真钱。抓不到真实数据时自动
+  降级为合成演示数据并在报告里明确标注，绝不冒充真实行情。
+- 本地跑同款：`python3 paper_run.py`（`--symbol QQQ` 换标的，
+  `--demo` 强制演示数据）。
+
 ## 测试
 
 ```bash
-python3 -m unittest -v    # 54 个测试，覆盖指标/引擎/十大高手/三个价值投资/防过拟合/CLI
+python3 -m unittest test_main test_paper_run -v    # 57 个测试，覆盖指标/引擎/十大高手/价值投资/防过拟合/CLI/模拟盘
 ```
 
 ## 免责声明
