@@ -221,6 +221,80 @@ class TestTenMasters(unittest.TestCase):
         self.assertEqual(q.main([]), 0)
 
 
+class TestValueInvesting(unittest.TestCase):
+    """两个价值投资策略（基本面版）：巴菲特 DCF + 格雷厄姆安全边际。"""
+
+    def test_registered(self):
+        self.assertEqual(q.VALUE_STRATEGIES,
+                         ["buffett_value", "graham_value"])
+        for name in q.VALUE_STRATEGIES:
+            self.assertIn(name, q.STRATEGIES)
+            self.assertIn(name, q.VALUE_INFO)
+            self.assertIn(name, q.STRATEGY_DESCRIPTIONS)
+
+    def test_graham_number(self):
+        self.assertAlmostEqual(q.graham_number(8, 50), math.sqrt(9000))
+        self.assertIsNone(q.graham_number(-1, 50))   # 亏损不估值
+        self.assertIsNone(q.graham_number(8, 0))
+        self.assertIsNone(q.graham_number(None, 50))
+
+    def test_dcf_intrinsic_value(self):
+        iv = q.dcf_intrinsic_value(6.0, growth=0.06, discount_rate=0.10)
+        self.assertGreater(iv, 100)
+        self.assertLess(iv, 112)
+        # 增长越高估值越高、折现率越高估值越低（方向不能反）
+        self.assertGreater(
+            q.dcf_intrinsic_value(6.0, growth=0.08), iv)
+        self.assertLess(
+            q.dcf_intrinsic_value(6.0, discount_rate=0.12), iv)
+        self.assertIsNone(q.dcf_intrinsic_value(-1))
+        self.assertIsNone(q.dcf_intrinsic_value(
+            6.0, discount_rate=0.02, terminal_growth=0.025))
+
+    def test_graham_value_buys_cheap_sells_at_value(self):
+        # 内在价值 sqrt(22.5*8*50)=94.87；买入线 66.4，卖出线 90.1
+        bars = make_bars([90, 70, 65, 80, 92, 85])
+        sig = q.strat_graham_value(bars, eps=8, bvps=50)
+        self.assertEqual(sig, [0.0, 0.0, 1.0, 1.0, 0.0, 0.0])
+
+    def test_graham_value_loss_making_never_buys(self):
+        bars = make_bars([10, 5, 2, 1])
+        self.assertEqual(q.strat_graham_value(bars, eps=-2, bvps=50),
+                         [0.0] * 4)
+
+    def test_buffett_value_quality_gate(self):
+        # 内在价值约 105.8，买入线 79.4；ROE 不过关再便宜也不买
+        bars = make_bars([90, 75, 80, 110])
+        self.assertEqual(
+            q.strat_buffett_value(bars, fcf_per_share=6, roe=0.18),
+            [0.0, 1.0, 1.0, 0.0])
+        self.assertEqual(
+            q.strat_buffett_value(bars, fcf_per_share=6, roe=0.05),
+            [0.0] * 4)
+
+    def test_buffett_value_sells_when_quality_breaks(self):
+        bars = make_bars([75, 80, 82])
+        sig = q.strat_buffett_value(
+            bars, fcf_per_share=6, roe=[0.18, 0.18, 0.05])
+        self.assertEqual(sig, [1.0, 1.0, 0.0])
+
+    def test_fundamental_series_length_checked(self):
+        bars = make_bars([10, 11, 12])
+        with self.assertRaises(ValueError):
+            q.strat_graham_value(bars, eps=[1, 2], bvps=50)
+
+    def test_value_strategies_run_long_only_and_cli(self):
+        bars = q.generate_demo_bars(750)
+        for name in q.VALUE_STRATEGIES:
+            signals = q.STRATEGIES[name](bars)
+            self.assertEqual(len(signals), len(bars), name)
+            self.assertTrue(all(s in (0.0, 1.0) for s in signals), name)
+            res = q.backtest_strategy(bars, name)
+            self.assertIn("sharpe", res.metrics, name)
+        self.assertEqual(q.main(["value"]), 0)
+        self.assertEqual(q.main(["compare", "--value"]), 0)
+
+
 class TestMetrics(unittest.TestCase):
     def test_max_drawdown(self):
         eq = [("2024-01-01", 100), ("2024-01-02", 120),

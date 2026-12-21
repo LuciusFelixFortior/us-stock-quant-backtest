@@ -6,7 +6,9 @@ us-stock-quant-backtest —— 十大高手，一台机器（纯 Python 标准�
 Ten legendary investors, one backtesting machine. Rules-based, long-only
 interpretations of the frameworks of Buffett, Munger, Graham, Soros,
 Druckenmiller, Rogers, Livermore, O'Neil, Darvas and Lynch — plus ten
-classic technical strategies. Next-bar execution (no lookahead),
+classic technical strategies — plus two fundamental value strategies
+(Buffett-style DCF and Graham-style margin of safety). Next-bar
+execution (no lookahead),
 commissions + slippage, full performance metrics, parameter sweeps,
 walk-forward validation and Monte Carlo resampling. Bring your own
 OHLCV CSV.
@@ -694,6 +696,141 @@ def strat_lynch(bars, trend: int = 200, pullback: int = 20,
     return out
 
 
+# --------------------------------------------------------------------------
+# 两个价值投资策略（基本面版）：十大高手里价值派的“真估值”版本。
+# 上面的 buffett/graham 是只用 K 线的价格版；这里两个直接算内在价值：
+#   buffett_value —— 巴菲特式：好公司（ROE 过关）+ DCF 内在价值打折买入
+#   graham_value  —— 格雷厄姆式：Graham Number 估值 + 安全边际买入
+# 基本面参数（eps/bvps/fcf_per_share/roe）可以传单个数字，也可以传与
+# K 线等长的序列（逐日基本面）。传序列时请用“财报披露日之后才出现”
+# 的时点数据（point-in-time），否则就是未来函数；传单个数字等于假设
+# 整个回测期基本面不变，只适合粗算，结论要打折。默认值是与演示数据
+# 配套的虚构示例，跑真实股票务必换成该公司自己的财报数字。
+# 只做多、不加杠杆、不做空；估值是模型不是真理，参数一变结论就变。
+# --------------------------------------------------------------------------
+
+def graham_number(eps: float, bvps: float) -> Optional[float]:
+    """格雷厄姆数：sqrt(22.5 × EPS × 每股净资产)。
+
+    22.5 = 15 倍市盈率 × 1.5 倍市净率，是格雷厄姆给防御型投资者
+    的估值上限。EPS 或每股净资产非正时无意义，返回 None。
+    """
+    if eps is None or bvps is None or eps <= 0 or bvps <= 0:
+        return None
+    return math.sqrt(22.5 * eps * bvps)
+
+
+def dcf_intrinsic_value(fcf_per_share: float, growth: float = 0.06,
+                        discount_rate: float = 0.10, years: int = 10,
+                        terminal_growth: float = 0.025) -> Optional[float]:
+    """每股自由现金流折现（DCF）内在价值。
+
+    未来 years 年 FCF 按 growth 增长、按 discount_rate 折现，
+    之后用永续增长模型算终值。FCF 非正、或折现率不高于永续
+    增长率时返回 None（模型不成立，别硬算）。
+    """
+    if fcf_per_share is None or fcf_per_share <= 0:
+        return None
+    if years < 1 or discount_rate <= terminal_growth or discount_rate <= -1:
+        return None
+    pv = sum(fcf_per_share * (1 + growth) ** t / (1 + discount_rate) ** t
+             for t in range(1, years + 1))
+    terminal = (fcf_per_share * (1 + growth) ** years
+                * (1 + terminal_growth) / (discount_rate - terminal_growth))
+    return pv + terminal / (1 + discount_rate) ** years
+
+
+def _fundamental_series(value, n: int, name: str,
+                        default: float) -> list[Optional[float]]:
+    """基本面参数统一成等长序列：None 用默认值，数字广播，序列校验长度。"""
+    if value is None:
+        return [float(default)] * n
+    if isinstance(value, (list, tuple)):
+        if len(value) != n:
+            raise ValueError(f"{name} 序列长度 {len(value)} 与 K 线 {n} 不一致")
+        return [None if v is None else float(v) for v in value]
+    return [float(value)] * n
+
+
+def strat_graham_value(bars, eps=None, bvps=None, margin: float = 0.30,
+                       sell_at: float = 0.95, **_) -> list[float]:
+    """格雷厄姆价值投资（基本面版）：安全边际。
+
+    内在价值 = Graham Number = sqrt(22.5 × EPS × 每股净资产)。
+    价格 ≤ 内在价值 × (1 - margin) 才买（默认便宜 30% 以上），
+    价格 ≥ 内在价值 × sell_at 卖出（默认回到估值 95% 就走，不恋战）。
+    EPS/净资产非正（亏损或资不抵债）时不买、持有则离场——
+    格雷厄姆的第一条是别亏钱。
+    示例：--param eps=8 --param bvps=50（换成你股票的真实财报数字）。
+    """
+    if not 0 <= margin < 1:
+        raise ValueError("margin 必须在 [0, 1)")
+    if sell_at <= 0:
+        raise ValueError("sell_at 必须为正")
+    n = len(bars)
+    eps_s = _fundamental_series(eps, n, "eps", 8.0)
+    bvps_s = _fundamental_series(bvps, n, "bvps", 50.0)
+    out, holding = [], 0.0
+    for i, b in enumerate(bars):
+        iv = graham_number(eps_s[i], bvps_s[i])
+        if iv is None:
+            holding = 0.0
+        elif holding == 0.0 and b.close <= iv * (1 - margin):
+            holding = 1.0
+        elif holding == 1.0 and b.close >= iv * sell_at:
+            holding = 0.0
+        out.append(holding)
+    return out
+
+
+def strat_buffett_value(bars, fcf_per_share=None, roe=None,
+                        growth: float = 0.06, discount_rate: float = 0.10,
+                        years: int = 10, terminal_growth: float = 0.025,
+                        margin: float = 0.25, min_roe: float = 0.15,
+                        sell_at: float = 1.0, **_) -> list[float]:
+    """巴菲特价值投资（基本面版）：好公司 + 合理价格。
+
+    两道门槛缺一不可：①质量——ROE ≥ min_roe（默认 15%，护城河的
+    粗略代理，财报质量仍要自己看）；②价格——股价 ≤ DCF 内在价值
+    × (1 - margin)（默认便宜 25% 以上）。买入后长期持有，股价涨到
+    内在价值（sell_at 倍）或 ROE 跌破门槛的八成（好公司变质）才卖。
+    示例：--param fcf_per_share=6 --param roe=0.18 --param growth=0.06
+    （换成你股票的真实财报数字；growth 别乱填高，DCF 对它极敏感）。
+    """
+    if not 0 <= margin < 1:
+        raise ValueError("margin 必须在 [0, 1)")
+    if sell_at <= 0:
+        raise ValueError("sell_at 必须为正")
+    n = len(bars)
+    fcf_s = _fundamental_series(fcf_per_share, n, "fcf_per_share", 6.0)
+    roe_s = _fundamental_series(roe, n, "roe", 0.18)
+    out, holding = [], 0.0
+    for i, b in enumerate(bars):
+        iv = dcf_intrinsic_value(fcf_s[i], growth, discount_rate,
+                                 years, terminal_growth)
+        quality = roe_s[i] is not None and roe_s[i] >= min_roe
+        if iv is None:
+            holding = 0.0
+        elif holding == 0.0 and quality and b.close <= iv * (1 - margin):
+            holding = 1.0
+        elif holding == 1.0 and (b.close >= iv * sell_at
+                                 or roe_s[i] is None
+                                 or roe_s[i] < min_roe * 0.8):
+            holding = 0.0
+        out.append(holding)
+    return out
+
+
+VALUE_STRATEGIES = ["buffett_value", "graham_value"]
+
+VALUE_INFO = {
+    "buffett_value": ("Warren Buffett 巴菲特价值投资", "价值投资",
+                      "好公司（ROE 过关）+ DCF 内在价值打折买入，长期持有"),
+    "graham_value": ("Benjamin Graham 格雷厄姆价值投资", "价值投资",
+                     "Graham Number 估值，安全边际够厚才买，回到估值就卖"),
+}
+
+
 MASTER_STRATEGIES = ["buffett", "munger", "graham", "soros",
                      "druckenmiller", "rogers", "livermore", "oneil",
                      "darvas", "lynch"]
@@ -744,6 +881,9 @@ STRATEGIES: dict[str, Callable] = {
     "oneil": strat_oneil,
     "darvas": strat_darvas,
     "lynch": strat_lynch,
+    # 两个价值投资（基本面版）
+    "buffett_value": strat_buffett_value,
+    "graham_value": strat_graham_value,
 }
 
 STRATEGY_DESCRIPTIONS = {
@@ -758,6 +898,7 @@ STRATEGY_DESCRIPTIONS = {
     "donchian": "唐奇安通道突破（海龟式）",
     "dual_filter": "均线金叉 + 长期趋势双重过滤",
     **{k: f"{v[0]}（{v[1]}）：{v[2]}" for k, v in MASTER_INFO.items()},
+    **{k: f"{v[0]}（{v[1]}）：{v[2]}" for k, v in VALUE_INFO.items()},
 }
 
 
@@ -1377,7 +1518,8 @@ def _print_leaderboard(bars, config, names) -> None:
           f"{'最大回撤':>9s} {'胜率':>7s} {'交易':>5s}")
     for r in compare_strategies(bars, config, names):
         m = r.metrics
-        label = MASTER_INFO.get(r.strategy, (r.strategy,))[0].split(" ")[-1]
+        info = MASTER_INFO.get(r.strategy) or VALUE_INFO.get(r.strategy)
+        label = info[0].split(" ")[-1] if info else r.strategy
         print(f"{r.strategy:18s} {_pct(m['total_return']):>9s} "
               f"{_pct(m['cagr']):>8s} {m['sharpe']:7.2f} "
               f"{_pct(m['max_drawdown']):>9s} "
@@ -1406,8 +1548,14 @@ def main(argv: Optional[list[str]] = None) -> int:
     _add_common(p)
     p.add_argument("--masters", action="store_true",
                    help="只比十大高手策略")
+    p.add_argument("--value", action="store_true",
+                   help="只比两个价值投资策略（基本面版）")
 
     p = sub.add_parser("masters", help="十大高手排行榜（同数据同成本）")
+    _add_common(p)
+
+    p = sub.add_parser("value",
+                       help="两个价值投资策略排行榜（巴菲特DCF版 vs 格雷厄姆安全边际版）")
     _add_common(p)
 
     p = sub.add_parser("sweep", help="参数网格扫描（注意过拟合）")
@@ -1444,9 +1592,12 @@ def main(argv: Optional[list[str]] = None) -> int:
         print("十大高手致敬版：")
         for name in MASTER_STRATEGIES:
             print(f"  {name:18s} {STRATEGY_DESCRIPTIONS[name]}")
+        print("\n两个价值投资策略（基本面版）：")
+        for name in VALUE_STRATEGIES:
+            print(f"  {name:18s} {STRATEGY_DESCRIPTIONS[name]}")
         print("\n经典技术策略：")
         for name, desc in STRATEGY_DESCRIPTIONS.items():
-            if name not in MASTER_STRATEGIES:
+            if name not in MASTER_STRATEGIES and name not in VALUE_STRATEGIES:
                 print(f"  {name:18s} {desc}")
         return 0
 
@@ -1491,11 +1642,17 @@ def main(argv: Optional[list[str]] = None) -> int:
             print(f"交易记录已写 {args.trades_csv}")
         return 0
 
-    if args.cmd in ("compare", "masters"):
-        names = MASTER_STRATEGIES if (args.cmd == "masters"
-                                      or args.masters) else None
-        if names:
+    if args.cmd in ("compare", "masters", "value"):
+        if args.cmd == "value" or getattr(args, "value", False):
+            names = VALUE_STRATEGIES
+            print("两个价值投资策略（基本面版，同数据、同成本、只做多）：")
+            print("注：基本面参数为虚构示例，跑真实股票请用 backtest "
+                  "--param 换成该公司财报数字。\n")
+        elif args.cmd == "masters" or args.masters:
+            names = MASTER_STRATEGIES
             print("十大高手排行榜（同数据、同成本、只做多）：\n")
+        else:
+            names = None
         _print_leaderboard(bars, config, names)
         return 0
 
