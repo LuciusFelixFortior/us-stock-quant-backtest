@@ -1,0 +1,2 @@
+date,strategy,symbol,side,shares,price,notional,cost,signal_date,target_weight
+2026-12-21,darvas,SPY,buy,0.13673531,731.34,100.0,0.07,2026-12-18,1.0

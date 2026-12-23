@@ -22,8 +22,8 @@
   "fee_bps": 5.0,
   "slippage_bps": 2.0,
   "execute_not_before": "2026-12-21",
-  "last_processed_date": "2026-12-18",
-  "signal_date": "2026-12-18",
+  "last_processed_date": "2026-12-21",
+  "signal_date": "2026-12-21",
   "pending_weights": {
     "buffett": {
       "SPY": 0.0
@@ -124,8 +124,8 @@
     "darvas": {
       "sleeves": {
         "SPY": {
-          "cash": 100.0,
-          "shares": 0.0
+          "cash": -0.07000000000000739,
+          "shares": 0.13673530779117785
         }
       }
     },
@@ -138,7 +138,58 @@
       }
     }
   },
-  "history": [],
+  "history": [
+    {
+      "date": "2026-12-21",
+      "strategy": "buffett",
+      "equity": 100.0
+    },
+    {
+      "date": "2026-12-21",
+      "strategy": "munger",
+      "equity": 100.0
+    },
+    {
+      "date": "2026-12-21",
+      "strategy": "graham",
+      "equity": 100.0
+    },
+    {
+      "date": "2026-12-21",
+      "strategy": "soros",
+      "equity": 100.0
+    },
+    {
+      "date": "2026-12-21",
+      "strategy": "druckenmiller",
+      "equity": 100.0
+    },
+    {
+      "date": "2026-12-21",
+      "strategy": "rogers",
+      "equity": 100.0
+    },
+    {
+      "date": "2026-12-21",
+      "strategy": "livermore",
+      "equity": 100.0
+    },
+    {
+      "date": "2026-12-21",
+      "strategy": "oneil",
+      "equity": 100.0
+    },
+    {
+      "date": "2026-12-21",
+      "strategy": "darvas",
+      "equity": 99.9491
+    },
+    {
+      "date": "2026-12-21",
+      "strategy": "lynch",
+      "equity": 100.0
+    }
+  ],
   "main_strategy": null,
   "main_since": null,
   "main_switches": []
